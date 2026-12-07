@@ -28,11 +28,15 @@ Field Patch 的 operations 按数组顺序生效。每个操作对应一个 pipe
 顺序；resourceVersion 是不透明字符串，不能使用经典 update document 的 `$inc`，因此
 总是通过 pipeline 以 `$toLong`/`$toString` 推进。`FieldOpExpr` 总是使用 pipeline，把
 `store.Expr` 编译为 aggregation expression 后在同一次写入中按存储值求值。
+Field Patch 路径在数组中使用从 0 开始的十进制下标，例如 `items.0.used`。操作只影响
+指定元素，数组不存在或下标越界时跳过该操作。unset 直接指向数组元素时将其设为 null，
+保留其他元素的位置。
 服务端拥有的字段、generation 和 finalizers 不能通过字段补丁修改，status 只能通过
 `Status()` 修改。
 
 补丁的 filter 同时携带 selector 与前置条件，条件判断和写入是单文档原子操作。写入未
 命中时，目标不存在返回 NotFound，存在但不满足条件返回 Conflict。
+MongoDB 的单对象 Patch 和 Status Patch 成功时通过输入对象返回此次更新后的数据和元数据。
 
 ## 事务
 

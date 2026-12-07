@@ -2,9 +2,12 @@ package store
 
 import (
 	"fmt"
+	"regexp"
 
 	"xiaoshiai.cn/common/errors"
 )
+
+var exprFieldPathPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.([A-Za-z_][A-Za-z0-9_]*|0|[1-9][0-9]*))*$`)
 
 // ExprOperator identifies one backend-neutral expression node.
 type ExprOperator string
@@ -162,7 +165,7 @@ func (e Expr) validate(depth int, nodes *int) error {
 		if e.Path == "" {
 			return errors.NewBadRequest("field expression requires a path")
 		}
-		if !FieldPathPattern.MatchString(e.Path) {
+		if !exprFieldPathPattern.MatchString(e.Path) {
 			return errors.NewBadRequest(fmt.Sprintf("field expression has invalid path %q", e.Path))
 		}
 		if len(e.Args) != 0 {

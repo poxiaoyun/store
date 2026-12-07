@@ -37,7 +37,7 @@ func buildExprNode(expr store.Expr) (any, error) {
 	case store.ExprLiteral:
 		return bson.D{{Key: "$literal", Value: normalizeFieldPatchValue(expr.Value)}}, nil
 	case store.ExprField:
-		return "$" + expr.Path, nil
+		return patchPathValue(expr.Path, true), nil
 	case store.ExprAdd, store.ExprSub, store.ExprMul,
 		store.ExprEq, store.ExprNe, store.ExprGt, store.ExprGte, store.ExprLt, store.ExprLte,
 		store.ExprAnd, store.ExprOr:

@@ -117,7 +117,7 @@ func jsonPatchOperations(fields []patchField, tests []patchTest) ([]store.FieldO
 	return operations, nil
 }
 
-func (m *MongoStorage) applyPatchOperations(ctx context.Context, obj store.Object, operations []store.FieldOperation, unsupported, status bool, options store.PatchOptions) error {
+func (m *MongoStorage) applyPatchOperations(ctx context.Context, obj store.Object, operations []store.FieldOperation, jsonPatch, status bool, options store.PatchOptions) error {
 	if obj.GetID() == "" {
 		return errors.NewBadRequest("id is required")
 	}
@@ -133,7 +133,7 @@ func (m *MongoStorage) applyPatchOperations(ctx context.Context, obj store.Objec
 		return err
 	}
 	if err := m.validateFieldPatch(definition, operations, status); err != nil {
-		if unsupported {
+		if jsonPatch {
 			return errors.NewUnsupported(err.Error())
 		}
 		return err
@@ -142,7 +142,7 @@ func (m *MongoStorage) applyPatchOperations(ctx context.Context, obj store.Objec
 	if !status {
 		generationPaths = businessPatchPaths(operations)
 	}
-	return m.applyFieldOperations(ctx, obj, operations, generationPaths, options)
+	return m.applyFieldOperations(ctx, obj, operations, generationPaths, !jsonPatch, options)
 }
 
 func businessPatchPaths(operations []store.FieldOperation) []string {
@@ -170,7 +170,7 @@ func isBusinessPath(path string) bool {
 	return true
 }
 
-func (m *MongoStorage) applyFieldOperations(ctx context.Context, obj store.Object, operations []store.FieldOperation, generationPaths []string, options store.PatchOptions) error {
+func (m *MongoStorage) applyFieldOperations(ctx context.Context, obj store.Object, operations []store.FieldOperation, generationPaths []string, indexed bool, options store.PatchOptions) error {
 	return m.on(ctx, obj, false, func(ctx context.Context, col *mongo.Collection, filter bson.D) error {
 		existsFilter := append(bson.D(nil), filter...)
 		existsFilter = append(existsFilter, bson.E{Key: "id", Value: obj.GetID()})
@@ -184,7 +184,7 @@ func (m *MongoStorage) applyFieldOperations(ctx context.Context, obj store.Objec
 				filter = append(filter, bson.E{Key: "resourceVersion", Value: preconditions.ResourceVersion})
 			}
 		}
-		update, err := buildFieldPatchUpdate(operations, generationPaths)
+		update, err := buildFieldPatchUpdate(operations, generationPaths, indexed)
 		if err != nil {
 			return err
 		}
@@ -192,14 +192,20 @@ func (m *MongoStorage) applyFieldOperations(ctx context.Context, obj store.Objec
 			mongooptions.FindOneAndUpdate().SetReturnDocument(mongooptions.After))
 		if err := result.Err(); err != nil {
 			if err == mongo.ErrNoDocuments {
-				if existsErr := col.FindOne(ctx, existsFilter).Err(); existsErr == nil {
-					return errors.NewConflict(col.Name(), obj.GetID(), fmt.Errorf("write conditions did not match"))
-				} else if existsErr != mongo.ErrNoDocuments {
+				if existsErr := col.FindOne(ctx, existsFilter).Err(); existsErr != nil {
 					return WarpMongoError(existsErr, col, obj)
 				}
+				return errors.NewConflict(col.Name(), obj.GetID(), fmt.Errorf("write conditions did not match"))
 			}
 			return WarpMongoError(err, col, obj)
 		}
+		id := obj.GetID()
+		store.ResetObject(obj)
+		if err := result.Decode(obj); err != nil {
+			return ConvetMongoError(err, col, id)
+		}
+		obj.SetResource(col.Name())
+		obj.SetScopes(slices.Clone(m.scopes))
 		return nil
 	})
 }
@@ -249,17 +255,11 @@ func (m *MongoStorage) validateFieldPatch(definition store.ResourceSchema, opera
 	return nil
 }
 
-// buildFieldPatchUpdate always uses the ordered pipeline: resourceVersion is an
-// opaque string, so it cannot be advanced by a classic $inc.
-func buildFieldPatchUpdate(operations []store.FieldOperation, generationPaths []string) (any, error) {
-	return buildOrderedFieldPatch(operations, generationPaths)
-}
-
-// buildOrderedFieldPatch applies one operation per pipeline stage so
+// buildFieldPatchUpdate applies one operation per pipeline stage so
 // overlapping paths observe the results of earlier operations. Business paths
 // are saved before the operations and Generation advances only if one of them
 // actually changed. The whole pipeline is one atomic update.
-func buildOrderedFieldPatch(operations []store.FieldOperation, generationPaths []string) (mongo.Pipeline, error) {
+func buildFieldPatchUpdate(operations []store.FieldOperation, generationPaths []string, indexed bool) (mongo.Pipeline, error) {
 	sentinel := primitive.NewObjectID()
 	pipeline := mongo.Pipeline{}
 	if len(generationPaths) > 0 {
@@ -267,27 +267,30 @@ func buildOrderedFieldPatch(operations []store.FieldOperation, generationPaths [
 		for index, field := range generationPaths {
 			before = append(before, bson.E{
 				Key:   fmt.Sprintf("g%d", index),
-				Value: bson.D{{Key: "$ifNull", Value: bson.A{"$" + field, sentinel}}},
+				Value: bson.D{{Key: "$ifNull", Value: bson.A{patchPathValue(field, indexed), sentinel}}},
 			})
 		}
 		pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{{Key: "__store_generation", Value: before}}}})
 	}
 	for _, operation := range operations {
-		value := normalizeFieldPatchValue(operation.Value)
+		path := operation.Path
+		prefix, tail := indexedPatchPath(path, indexed)
+		unset := operation.Op == store.FieldOpUnset
+		var value any
 		switch operation.Op {
 		case store.FieldOpSet:
-			pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{
-				{Key: operation.Path, Value: bson.D{{Key: "$literal", Value: value}}},
-			}}})
+			value = bson.D{{Key: "$literal", Value: normalizeFieldPatchValue(operation.Value)}}
 		case store.FieldOpUnset:
-			pipeline = append(pipeline, bson.D{{Key: "$unset", Value: operation.Path}})
+			if len(tail) == 0 {
+				pipeline = append(pipeline, bson.D{{Key: "$unset", Value: path}})
+				continue
+			}
+			value = "$$REMOVE"
 		case store.FieldOpInc:
-			pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{
-				{Key: operation.Path, Value: bson.D{{Key: "$add", Value: bson.A{
-					bson.D{{Key: "$ifNull", Value: bson.A{"$" + operation.Path, int64(0)}}},
-					value,
-				}}}},
-			}}})
+			value = bson.D{{Key: "$add", Value: bson.A{
+				bson.D{{Key: "$ifNull", Value: bson.A{patchPathValue(path, indexed), int64(0)}}},
+				normalizeFieldPatchValue(operation.Value),
+			}}}
 		case store.FieldOpExpr:
 			if operation.Expr == nil {
 				return nil, errors.NewBadRequest("field patch expression is required")
@@ -296,10 +299,14 @@ func buildOrderedFieldPatch(operations []store.FieldOperation, generationPaths [
 			if err != nil {
 				return nil, err
 			}
-			pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{
-				{Key: operation.Path, Value: compiled},
-			}}})
+			value = compiled
+		default:
+			return nil, errors.NewBadRequest(fmt.Sprintf("invalid field patch op: %s", operation.Op))
 		}
+		if len(tail) > 0 {
+			value = updateIndexedPatchPath("$"+prefix, tail, value, unset)
+		}
+		pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{{Key: prefix, Value: value}}}})
 	}
 	pipeline = append(pipeline, bson.D{{Key: "$set", Value: bson.D{
 		{Key: "resourceVersion", Value: bson.D{{Key: "$toString", Value: bson.D{{Key: "$add", Value: bson.A{
@@ -313,7 +320,7 @@ func buildOrderedFieldPatch(operations []store.FieldOperation, generationPaths [
 	changes := bson.A{}
 	for index, field := range generationPaths {
 		changes = append(changes, bson.D{{Key: "$ne", Value: bson.A{
-			bson.D{{Key: "$ifNull", Value: bson.A{"$" + field, sentinel}}},
+			bson.D{{Key: "$ifNull", Value: bson.A{patchPathValue(field, indexed), sentinel}}},
 			"$__store_generation.g" + strconv.Itoa(index),
 		}}})
 	}
@@ -326,6 +333,128 @@ func buildOrderedFieldPatch(operations []store.FieldOperation, generationPaths [
 		bson.D{{Key: "$unset", Value: "__store_generation"}},
 	)
 	return pipeline, nil
+}
+
+// indexedPatchPath keeps the ordinary dotted prefix in native MongoDB syntax.
+// From the first numeric segment onward, each step addresses one value.
+func indexedPatchPath(path string, indexed bool) (string, []string) {
+	if !indexed {
+		return path, nil
+	}
+	offset := 0
+	for field := range strings.SplitSeq(path, ".") {
+		if _, ok := patchIndex(field); offset > 0 && ok {
+			return path[:offset-1], strings.Split(path[offset:], ".")
+		}
+		offset += len(field) + 1
+	}
+	return path, nil
+}
+
+func patchIndex(field string) (int, bool) {
+	if field == "" || field[0] < '0' || field[0] > '9' || (field[0] == '0' && len(field) > 1) {
+		return 0, false
+	}
+	index, err := strconv.ParseUint(field, 10, 31)
+	if err != nil {
+		return 0, false
+	}
+	return int(index), true
+}
+
+func patchPathValue(path string, indexed bool) any {
+	prefix, tail := indexedPatchPath(path, indexed)
+	var value any = "$" + prefix
+	for _, field := range tail {
+		index, isIndex := patchIndex(field)
+		if isIndex {
+			value = bindPatchValue("parent", value, indexedPatchChild("$$parent", field, index))
+			continue
+		}
+		value = patchDocumentField(value, field)
+	}
+	return value
+}
+
+func patchDocumentField(input any, field string) bson.D {
+	const document = "$$document"
+	return bindPatchValue("document", input, bson.D{{Key: "$cond", Value: bson.A{
+		patchInputIsDocument(document),
+		bson.D{{Key: "$getField", Value: bson.D{
+			{Key: "field", Value: bson.D{{Key: "$literal", Value: field}}},
+			{Key: "input", Value: document},
+		}}},
+		"$$REMOVE",
+	}}})
+}
+
+func patchInputIsDocument(input string) bson.D {
+	return bson.D{{Key: "$eq", Value: bson.A{bson.D{{Key: "$type", Value: input}}, "object"}}}
+}
+
+func indexedPatchChild(input string, field string, index int) bson.D {
+	return bson.D{{Key: "$cond", Value: bson.A{
+		bson.D{{Key: "$isArray", Value: input}},
+		bson.D{{Key: "$arrayElemAt", Value: bson.A{input, index}}},
+		patchDocumentField(input, field),
+	}}}
+}
+
+// updateIndexedPatchPath rebuilds the ancestor values on the selected path.
+// Numeric document keys still use document field semantics.
+func updateIndexedPatchPath(input any, tail []string, value any, unset bool) any {
+	if len(tail) == 0 {
+		return value
+	}
+	const parent = "$$parent"
+	field := tail[0]
+	index, isIndex := patchIndex(field)
+	var child any = patchDocumentField(parent, field)
+	if isIndex {
+		child = indexedPatchChild(parent, field, index)
+	}
+	patched := updateIndexedPatchPath(child, tail[1:], value, unset)
+
+	var document any = parent
+	if !unset {
+		document = bson.D{{Key: "$ifNull", Value: bson.A{parent, bson.D{}}}}
+	}
+	setDocument := bson.D{{Key: "$setField", Value: bson.D{
+		{Key: "field", Value: bson.D{{Key: "$literal", Value: field}}},
+		{Key: "input", Value: document},
+		{Key: "value", Value: "$$patched"},
+	}}}
+	if unset {
+		setDocument = bson.D{{Key: "$cond", Value: bson.A{
+			patchInputIsDocument(parent), setDocument, parent,
+		}}}
+	}
+	if isIndex {
+		var element any = "$$patched"
+		if unset && len(tail) == 1 {
+			element = nil
+		}
+		size := bson.D{{Key: "$size", Value: parent}}
+		updated := bson.D{{Key: "$concatArrays", Value: bson.A{
+			bson.D{{Key: "$slice", Value: bson.A{parent, index}}},
+			bson.A{element},
+			bson.D{{Key: "$slice", Value: bson.A{parent, index + 1, size}}},
+		}}}
+		isArray := bson.D{{Key: "$isArray", Value: parent}}
+		result := bindPatchValue("patched", patched, bson.D{{Key: "$cond", Value: bson.A{isArray, updated, setDocument}}})
+		hasTarget := bson.D{{Key: "$cond", Value: bson.A{
+			isArray, bson.D{{Key: "$lt", Value: bson.A{index, size}}}, patchInputIsDocument(parent),
+		}}}
+		return bindPatchValue("parent", input, bson.D{{Key: "$cond", Value: bson.A{hasTarget, result, parent}}})
+	}
+	return bindPatchValue("parent", input, bindPatchValue("patched", patched, setDocument))
+}
+
+func bindPatchValue(name string, value, expression any) bson.D {
+	return bson.D{{Key: "$let", Value: bson.D{
+		{Key: "vars", Value: bson.D{{Key: name, Value: value}}},
+		{Key: "in", Value: expression},
+	}}}
 }
 
 func fieldPathTouches(path, field string) bool {

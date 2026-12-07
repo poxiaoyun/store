@@ -83,6 +83,8 @@ type fieldPatchObject struct {
 	Status           fieldPatchStatus  `json:"status"`
 	At               meta.Time         `json:"at,omitempty"`
 	Amount           fieldPatchAmount  `json:"amount,omitempty"`
+
+	Items []*fieldPatchNested `json:"items,omitempty"`
 }
 
 // fieldPatchAmount marshals as a decimal string, like an exact amount. Storage
@@ -108,7 +110,7 @@ func (a *fieldPatchAmount) UnmarshalJSON(data []byte) error {
 
 type fieldPatchNested struct {
 	Count int    `json:"count"`
-	Keep  string `json:"keep"`
+	Keep  string `json:"keep,omitempty"`
 }
 
 type fieldPatchStatus struct {

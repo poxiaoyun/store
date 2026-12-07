@@ -150,8 +150,8 @@ Patch 的类型和字段范围由 backend 明确限定；支持的请求须完�
 执行时返回 Unsupported，不近似合并，也不以隐藏的逐对象读取模拟未声明的能力。
 
 字段 patch 的 operations 按数组顺序应用，因此后一个操作可以看到前一个操作的结果。
-Path 是点分隔的 JSON 字段路径，与 ResourceSchema 中的 field path 使用同一语法。字段
-是否可写由 backend 决定；不支持的路径必须拒绝整个 patch，不能产生部分效果。字段操作、
+Path 是点分隔的 JSON 字段路径。支持数组寻址的 backend 可用数字路径段表示元素下标。
+字段是否可写由 backend 决定；不支持的路径必须拒绝整个 patch，不能产生部分效果。字段操作、
 前置条件、ResourceVersion 推进和 Generation 变更必须在同一次后端写入中完成，不能先读
 当前值再无条件写回。`inc` 是相对操作，不要求调用方读取当前值。
 

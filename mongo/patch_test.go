@@ -111,6 +111,9 @@ func TestMongoFieldPatch(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	if object.Note != "" || object.Balance != 80 || object.Generation != 4 || object.ResourceVersion != "5" {
+		t.Fatalf("returned field patch result: %#v", object)
+	}
 	got = &fieldPatchObject{}
 	if err := storage.Get(t.Context(), object.ID, got); err != nil {
 		t.Fatal(err)
@@ -137,12 +140,80 @@ func TestMongoFieldPatch(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	if object.Status.Phase != "ready" || object.Generation != 4 || object.ResourceVersion != "6" {
+		t.Fatalf("returned status patch result: %#v", object)
+	}
 	got = &fieldPatchObject{}
 	if err := storage.Get(t.Context(), object.ID, got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Status.Phase != "ready" || got.Balance != 80 || got.Generation != 4 {
 		t.Fatalf("status patch result: %#v", got)
+	}
+}
+
+func TestMongoFieldPatchArrayIndex(t *testing.T) {
+	database := RequireIntegrationDatabase(t, testmongodb.RequireURI(t))
+	storage := newFieldPatchStorage(t, database)
+	object := &fieldPatchObject{
+		ObjectMeta: store.ObjectMeta{ID: "array"},
+		Items: []*fieldPatchNested{
+			{Count: 1, Keep: "remove"},
+			{Count: 2, Keep: "preserve"},
+		},
+	}
+	if err := storage.Create(t.Context(), object); err != nil {
+		t.Fatal(err)
+	}
+	expr := store.Add(store.Field("items.0.count"), store.Field("items.1.count"))
+	if err := storage.Patch(t.Context(), object, store.FieldPatch{Operations: []store.FieldOperation{
+		{Op: store.FieldOpSet, Path: "items.0.count", Value: 5},
+		{Op: store.FieldOpInc, Path: "items.0.count", Value: 3},
+		{Op: store.FieldOpUnset, Path: "items.0.keep"},
+		{Op: store.FieldOpExpr, Path: "items.1.count", Expr: &expr},
+		{Op: store.FieldOpSet, Path: "items.3.count", Value: 30},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got := &fieldPatchObject{}
+	if err := storage.Get(t.Context(), object.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []*fieldPatchObject{got, object} {
+		if len(result.Items) != 2 || *result.Items[0] != (fieldPatchNested{Count: 8}) ||
+			*result.Items[1] != (fieldPatchNested{Count: 10, Keep: "preserve"}) ||
+			result.Generation != 2 || result.ResourceVersion != "2" {
+			t.Fatalf("indexed field patch result: %+v, items: %+v", result, result.Items)
+		}
+	}
+	if err := storage.Patch(t.Context(), object, store.FieldPatch{Operations: []store.FieldOperation{
+		{Op: store.FieldOpSet, Path: "items.0.count", Value: 8},
+		{Op: store.FieldOpSet, Path: "items.3.count", Value: 30},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(object.Items) != 2 || object.Generation != 2 || object.ResourceVersion != "3" {
+		t.Fatalf("indexed no-op patch result: %+v", object)
+	}
+	if err := storage.Patch(t.Context(), object, store.FieldPatch{Operations: []store.FieldOperation{
+		{Op: store.FieldOpUnset, Path: "items.0"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(object.Items) != 2 || object.Items[0] != nil || object.Items[1].Count != 10 || object.Generation != 3 {
+		t.Fatalf("indexed unset patch result: %+v", object)
+	}
+	withoutItems := &fieldPatchObject{ObjectMeta: store.ObjectMeta{ID: "missing-array"}}
+	if err := storage.Create(t.Context(), withoutItems); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Patch(t.Context(), withoutItems, store.FieldPatch{Operations: []store.FieldOperation{
+		{Op: store.FieldOpSet, Path: "items.0.count", Value: 5},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if withoutItems.Items != nil || withoutItems.Generation != 1 || withoutItems.ResourceVersion != "2" {
+		t.Fatalf("patch on missing array: %+v", withoutItems)
 	}
 }
 
@@ -313,47 +384,35 @@ func TestBuildFieldPatchUpdate(t *testing.T) {
 		{Op: store.FieldOpInc, Path: "balance", Value: json.Number("-30")},
 		{Op: store.FieldOpSet, Path: "note", Value: "new"},
 		{Op: store.FieldOpUnset, Path: "old"},
-	}, nil)
+	}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	disjointPipeline, ok := disjoint.(mongo.Pipeline)
-	if !ok {
-		t.Fatalf("disjoint update type: %T", disjoint)
-	}
-	if len(disjointPipeline) != 4 {
-		t.Fatalf("disjoint pipeline: %#v", disjointPipeline)
+	if len(disjoint) != 4 {
+		t.Fatalf("disjoint pipeline: %#v", disjoint)
 	}
 	generated, err := buildFieldPatchUpdate([]store.FieldOperation{
 		{Op: store.FieldOpInc, Path: "balance", Value: json.Number("-30")},
 		{Op: store.FieldOpSet, Path: "note", Value: "new"},
-	}, []string{"balance"})
+	}, []string{"balance"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipeline, ok := generated.(mongo.Pipeline)
-	if !ok {
-		t.Fatalf("generation update type: %T", generated)
+	if len(generated) != 6 {
+		t.Fatalf("generation pipeline: %#v", generated)
 	}
-	if len(pipeline) != 6 {
-		t.Fatalf("generation pipeline: %#v", pipeline)
-	}
-	if pipeline[0][0].Key != "$set" || pipeline[len(pipeline)-1][0].Key != "$unset" {
-		t.Fatalf("generation pipeline stages: %#v", pipeline)
+	if generated[0][0].Key != "$set" || generated[len(generated)-1][0].Key != "$unset" {
+		t.Fatalf("generation pipeline stages: %#v", generated)
 	}
 	ordered, err := buildFieldPatchUpdate([]store.FieldOperation{
 		{Op: store.FieldOpSet, Path: "balance", Value: json.Number("10")},
 		{Op: store.FieldOpInc, Path: "balance", Value: json.Number("5")},
-	}, nil)
+	}, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	orderedPipeline, ok := ordered.(mongo.Pipeline)
-	if !ok {
-		t.Fatalf("ordered update type: %T", ordered)
-	}
-	if len(orderedPipeline) != 3 {
-		t.Fatalf("ordered pipeline: %#v", orderedPipeline)
+	if len(ordered) != 3 {
+		t.Fatalf("ordered pipeline: %#v", ordered)
 	}
 }
 
@@ -363,15 +422,11 @@ func TestBuildFieldPatchUpdateExpression(t *testing.T) {
 		store.Add(store.Field("available"), store.Literal(int64(10))),
 		store.Sub(store.Field("available"), store.Literal(int64(10))),
 	)
-	update, err := buildFieldPatchUpdate([]store.FieldOperation{
+	pipeline, err := buildFieldPatchUpdate([]store.FieldOperation{
 		{Op: store.FieldOpExpr, Path: "available", Expr: &expr},
-	}, nil)
+	}, nil, true)
 	if err != nil {
 		t.Fatal(err)
-	}
-	pipeline, ok := update.(mongo.Pipeline)
-	if !ok {
-		t.Fatalf("expression update type: %T", update)
 	}
 	if len(pipeline) != 2 {
 		t.Fatalf("expression pipeline: %#v", pipeline)

@@ -278,7 +278,8 @@ type Store interface {
 	// ResourceVersion zero is unconditional; a non-zero value is a CAS condition.
 	Update(ctx context.Context, obj Object, opts ...UpdateOption) error
 	// Patch atomically applies a supported patch to the latest stored object.
-	// Success does not refresh obj. Unsupported formats are rejected without effects.
+	// A backend may return the updated object through obj. Unsupported formats
+	// are rejected without effects.
 	// A field patch carries relative operations and applies them in order, so it
 	// must not require a preceding read by the caller.
 	// The object's

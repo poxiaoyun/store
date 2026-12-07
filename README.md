@@ -50,6 +50,7 @@ Scope 复用 ID；违反唯一范围返回 AlreadyExists。更严格的唯一性
 
 Update、Patch、Status 写入和 Delete 不保证刷新输入对象。需要最新字段或版本时，
 显式 Get；这是独立的读取快照。Create 返回生成的身份与初始元数据。
+直接使用 MongoDB Store 时，单对象 Patch 和 Status Patch 会把此次更新后的对象写回输入指针。
 单对象写入目标不存在时返回 NotFound；对象存在但版本、UID 或 selector 条件不匹配时返回 Conflict。
 
 Generation 的递增规则由各 backend 自行定义；对象元数据和 status 的变化不推进 Generation。
@@ -69,6 +70,7 @@ err := storage.Patch(ctx, account, store.FieldPatch{Operations: []store.FieldOpe
 `FieldPatch` 的操作按数组顺序应用；`Path` 是点分隔的字段路径（如 `balance`、
 `nested.count`）。字段补丁是可选能力，是否支持某个路径由具体 backend 决定；不支持时
 必须拒绝整个 patch，不能产生部分效果。
+MongoDB 支持用 `items.0.used` 这类路径修改指定数组元素。
 
 进程内的 `FieldPatch` 直接携带调用方的 Go 值，backend 按字段声明类型编码，时间、金额等
 使用数据库原生类型；线协议的 `RawPatch` 只有 JSON 值，后端按其 JSON 表示写入。
