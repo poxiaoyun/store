@@ -108,10 +108,30 @@ func requirementMatches(value any, exists bool, requirement Requirement) bool {
 		}
 	case Contains:
 		return exists && requirementContains(value, values)
+	case MapSubsetOf:
+		return !exists || matchMapSubset(value, values[0].(map[string]string))
 	case Like:
 		return exists && len(values) == 1 && requirementStringContains(value, values[0])
 	}
 	return false
+}
+
+func matchMapSubset(value any, allowed map[string]string) bool {
+	field := indirectRequirementValue(value)
+	if !field.IsValid() {
+		return true
+	}
+	if field.Kind() != reflect.Map || field.Type().Key().Kind() != reflect.String {
+		return false
+	}
+	for key, entry := range field.Seq2() {
+		want, found := allowed[key.String()]
+		actual := indirectRequirementValue(entry.Interface())
+		if !found || actual.Kind() != reflect.String || actual.String() != want {
+			return false
+		}
+	}
+	return true
 }
 
 func requirementValueEqual(a, b any) bool {

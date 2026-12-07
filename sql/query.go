@@ -86,6 +86,8 @@ func (s *Storage) labelExpression(key string) (string, error) {
 // requirementExpression renders one requirement tree and binds its values.
 func (s *Storage) requirementExpression(q *QueryState, requirement selector.Requirement, resolve keyExpression) (string, error) {
 	switch requirement.Operator {
+	case selector.MapSubsetOf:
+		return "", errors.NewUnsupported("SQL store does not support MapSubsetOf requirements")
 	case selector.None:
 		return "1 = 0", nil
 	case selector.All:

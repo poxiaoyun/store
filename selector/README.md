@@ -33,6 +33,9 @@ expression := requirements.String()
 用 map 构造等值条件时使用 `RequirementsFromMap`；它按字段名升序生成条件，同一映射总是
 得到相同的条件序列，便于稳定序列化和分页绑定。
 
+用 `RequirementMapSubsetOf("match", values)` 查询字段 `match` 中的每个键和值均出现在
+`values` 的对象。缺失或 null 的 `match` 视为空映射。
+
 常用叶子条件可直接使用 `RequirementEqual`、`RequirementNotEqual`、
 `RequirementGreaterThan`、`RequirementGreaterThanOrEqual`、`RequirementLessThan`、
 `RequirementLessThanOrEqual`、`RequirementIn`、`RequirementNotIn`、

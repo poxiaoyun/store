@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -883,11 +884,29 @@ func mongoFieldRequirement(requirement selector.Requirement, prefix string) bson
 		return bson.D{{Key: key, Value: bson.M{"$lte": requirement.Values[0]}}}
 	case selector.Contains:
 		return bson.D{{Key: key, Value: bson.M{"$all": requirement.Values}}}
+	case selector.MapSubsetOf:
+		return bson.D{{Key: "$expr", Value: mongoMapSubsetOf("$"+key, requirement.Values[0].(map[string]string))}}
 	case selector.Like:
 		return bson.D{searchStage(strings.Split(key, ","), store.AnyToString(requirement.Values[0]))}
 	default:
 		return bson.D{{Key: "$expr", Value: false}}
 	}
+}
+
+func mongoMapSubsetOf(field any, allowed map[string]string) bson.D {
+	pairs := make(bson.A, 0, len(allowed))
+	for _, key := range slices.Sorted(maps.Keys(allowed)) {
+		pairs = append(pairs, bson.D{{Key: "k", Value: key}, {Key: "v", Value: allowed[key]}})
+	}
+	value := bson.D{{Key: "$ifNull", Value: bson.A{field, bson.D{}}}}
+	return bson.D{{Key: "$cond", Value: bson.A{
+		bson.D{{Key: "$eq", Value: bson.A{bson.D{{Key: "$type", Value: value}}, "object"}}},
+		bson.D{{Key: "$setIsSubset", Value: bson.A{
+			bson.D{{Key: "$objectToArray", Value: value}},
+			bson.D{{Key: "$literal", Value: pairs}},
+		}}},
+		false,
+	}}}
 }
 
 func mongoLabelRequirements(requirements store.Requirements, input string) any {
@@ -937,6 +956,8 @@ func mongoLabelRequirement(requirement selector.Requirement, input string) any {
 	case selector.Equals, selector.DoubleEquals:
 		comparison[1] = bson.D{{Key: "$literal", Value: requirement.Values[0]}}
 		return bson.D{{Key: "$eq", Value: comparison}}
+	case selector.MapSubsetOf:
+		return mongoMapSubsetOf(value, requirement.Values[0].(map[string]string))
 	case selector.NotEquals:
 		comparison[1] = bson.D{{Key: "$literal", Value: requirement.Values[0]}}
 		return bson.D{{Key: "$ne", Value: comparison}}

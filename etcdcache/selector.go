@@ -90,8 +90,8 @@ func (s requirementLabelSelector) RequiresExactMatch(key string) (string, bool) 
 var _ labels.Selector = requirementLabelSelector{}
 
 func requirementsToFieldsSelector(reqs store.Requirements) (fields.Selector, error) {
-	if requirementOperatorExists(reqs, selector.Contains, selector.Like) {
-		return nil, commonerrors.NewUnsupported("etcd cache does not support Contains or Like field requirements")
+	if requirementOperatorExists(reqs, selector.Contains, selector.Like, selector.MapSubsetOf) {
+		return nil, commonerrors.NewUnsupported("etcd cache does not support Contains, Like or MapSubsetOf field requirements")
 	}
 	return requirementFieldSelector{requirements: stringifyRequirements(reqs)}, nil
 }

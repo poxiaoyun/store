@@ -269,11 +269,12 @@ type Requirement struct {
 | `Exists`, `DoesNotExist` | non-empty | empty | empty |
 | single-value comparisons and `Like` | non-empty | exactly one value | empty |
 | `In`, `NotIn`, `Contains` | non-empty | zero or more values | empty |
+| `MapSubsetOf` | non-empty | one string map | empty |
 
 零值 Requirement 是 `None`，不匹配任何对象。空的顶层 `Requirements` 和空的
 `And` 匹配全部对象，空的 `Or` 不匹配任何对象。`Not` 对完整的唯一子表达式取反。
-缺失键只满足 `DoesNotExist`、`NotEquals` 和 `NotIn`；组合操作在叶子结果上继续
-求值。集合操作符允许空 Values；空集合条件不匹配对象。
+缺失键只满足 `DoesNotExist`、`NotEquals`、非空 `NotIn` 和 `MapSubsetOf`。
+组合操作在叶子结果上继续求值。集合操作符允许空 Values，空集合条件不匹配对象。
 
 每个 Store 操作在读取或修改数据前验证 Label 和 Field Requirements。无效字段
 形状和未知 Operator 返回 BadRequest。adapter 无法无损执行某个有效操作符或组合
@@ -297,9 +298,9 @@ Requirement 的规范文本编码由 `selector` 拥有，并扩展 Kubernetes se
 值默认使用 selector 风格的裸文本。包含语法分隔符或空白的字符串使用双引号和 Go
 字符串转义；字符串 `"null"` 也加引号，以区别 nil 的 `null` 字面量。除 nil 外，协议
 解析出的 operand 都是字符串，与 Kubernetes selector 一致；Requirement 求值层负责
-与字段中的布尔值、数值和时间比较。因此具体 Go 数值宽度不是协议语义。Requirement
-值只接受 nil、字符串、布尔值、整数、有限浮点数和时间；其他值在 Store 或协议执行前
-验证失败。HTTP adapter 只传输该文本，不维护第二套 Requirement wire model。
+与字段中的布尔值、数值和时间比较，因此 Go 数值宽度独立于协议。标量值支持 nil、
+字符串、布尔值、整数、有限浮点数和时间。`MapSubsetOf` 接受一个字符串映射。
+其他值在 Store 或协议执行前验证失败。HTTP adapter 统一传输 selector 文本。
 
 ## Watch 与缓存
 

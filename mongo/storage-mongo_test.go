@@ -32,6 +32,43 @@ type TestObject struct {
 	Status           TestObjectStatus `json:"status"`
 }
 
+func TestMongoStorageMapSubsetOf(t *testing.T) {
+	uri := testmongodb.RequireURI(t)
+	database := RequireIntegrationDatabase(t, uri)
+	storage := NewIntegrationStorage(t, database, &TestObject{})
+	for _, object := range []TestObject{
+		{ObjectMeta: store.ObjectMeta{ID: "shared"}},
+		{ObjectMeta: store.ObjectMeta{ID: "instance", Annotations: map[string]string{"target": "vm-1"}}},
+		{ObjectMeta: store.ObjectMeta{ID: "literal", Annotations: map[string]string{"target": "vm-1", "owner.name": "$alice"}}},
+		{ObjectMeta: store.ObjectMeta{ID: "other-workspace", Annotations: map[string]string{"target": "vm-1", "workspace": "ws-1"}}},
+	} {
+		if err := storage.Create(t.Context(), &object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	match := store.WithFieldRequirements(selector.RequirementMapSubsetOf("annotations", map[string]string{
+		"target": "vm-1", "owner.name": "$alice", "consumer": "u-1",
+	}))
+	var list store.List[TestObject]
+	if err := storage.List(t.Context(), &list, match, store.WithSort("id+"), store.WithLimit(3)); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, item := range list.Items {
+		ids = append(ids, item.ID)
+	}
+	if want := []string{"instance", "literal", "shared"}; !slices.Equal(ids, want) || list.Continue != "" {
+		t.Fatalf("List returned IDs %v and continuation %q, want %v without continuation", ids, list.Continue, want)
+	}
+	count, err := storage.Count(t.Context(), &TestObject{}, match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("Count = %d, want 3", count)
+	}
+}
+
 type TestObjectStatus struct {
 	Val   string   `json:"val"`
 	Int   int      `json:"int"`

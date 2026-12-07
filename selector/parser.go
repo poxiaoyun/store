@@ -191,6 +191,27 @@ func (p *requirementParser) parseLeafOrConstant(key requirementToken) (Requireme
 	switch operator {
 	case In, NotIn:
 		requirement.Values, err = p.parseValueList()
+	case MapSubsetOf:
+		entries, err := p.parseValueList()
+		if err != nil {
+			return Requirement{}, err
+		}
+		if len(entries)%2 != 0 {
+			return Requirement{}, fmt.Errorf("subsetof requires alternating map keys and values")
+		}
+		values := make(map[string]string, len(entries)/2)
+		for i := 0; i < len(entries); i += 2 {
+			name, nameOK := entries[i].(string)
+			value, valueOK := entries[i+1].(string)
+			if !nameOK || !valueOK {
+				return Requirement{}, fmt.Errorf("subsetof requires string keys and values")
+			}
+			if _, duplicate := values[name]; duplicate {
+				return Requirement{}, fmt.Errorf("subsetof has duplicate map key %q", name)
+			}
+			values[name] = value
+		}
+		requirement.Values = []any{values}
 	case Contains:
 		next, peekErr := p.peek()
 		if peekErr != nil {
@@ -235,6 +256,8 @@ func (p *requirementParser) parseLeafOperator() (Operator, error) {
 			return NotIn, nil
 		case "contains":
 			return Contains, nil
+		case "subsetof":
+			return MapSubsetOf, nil
 		case "like":
 			return Like, nil
 		}

@@ -68,6 +68,12 @@ func RequirementDoesNotExist(key string) Requirement {
 	return NewRequirement(key, DoesNotExist)
 }
 
+// RequirementMapSubsetOf matches a stored string map whose entries all occur in values.
+// A missing or null field is an empty map.
+func RequirementMapSubsetOf(key string, values map[string]string) Requirement {
+	return NewRequirement(key, MapSubsetOf, maps.Clone(values))
+}
+
 // NewRequirement constructs one leaf requirement. Composite and constant
 // requirements are constructed with Requirement fields directly.
 func NewRequirement(key string, operator Operator, values ...any) Requirement {
@@ -113,6 +119,8 @@ const (
 	LessThanOrEqual Operator = "lte"
 	// Contains requires a string to contain every substring or a collection to contain every value.
 	Contains Operator = "contains"
+	// MapSubsetOf requires every entry of a stored map to be present in the operand map.
+	MapSubsetOf Operator = "subsetof"
 	// Like matches when a string contains the single substring.
 	Like Operator = "like"
 )
@@ -124,8 +132,9 @@ type Requirement struct {
 	Operator Operator
 	// Key identifies a label or field and is set only on leaf nodes.
 	Key string
-	// Values contains only scalar operands required by a leaf operator. Supported
-	// values are nil, strings, booleans, integers, finite floats, and times.
+	// Values holds the operands required by a leaf operator. Scalar operands
+	// include nil, strings, booleans, integers, finite floats, and times.
+	// MapSubsetOf accepts one map[string]string operand.
 	Values []any
 	// Requirements contains children only for And, Or, and Not. Not requires
 	// exactly one child; And and Or may contain any number of children.
@@ -166,6 +175,14 @@ func (r Requirement) Validate() error {
 		if r.Key == "" || len(r.Requirements) != 0 {
 			return fmt.Errorf("requirement %q requires one key and no children", r.Operator)
 		}
+	case MapSubsetOf:
+		if r.Key == "" || len(r.Values) != 1 || len(r.Requirements) != 0 {
+			return fmt.Errorf("requirement %q requires one key, one map, and no children", r.Operator)
+		}
+		if _, ok := r.Values[0].(map[string]string); !ok {
+			return fmt.Errorf("requirement %q requires a string map operand", r.Operator)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported requirement operator %q", r.Operator)
 	}

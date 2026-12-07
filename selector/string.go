@@ -1,7 +1,9 @@
 package selector
 
 import (
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,6 +84,19 @@ func (r Requirement) String() string {
 		sb.WriteString("<=")
 	case Contains:
 		sb.WriteString(" contains ")
+	case MapSubsetOf:
+		sb.WriteString(" subsetof (")
+		values := r.Values[0].(map[string]string)
+		for i, key := range slices.Sorted(maps.Keys(values)) {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			sb.WriteString(formatRequirementValue(key))
+			sb.WriteString(",")
+			sb.WriteString(formatRequirementValue(values[key]))
+		}
+		sb.WriteString(")")
+		return sb.String()
 	case Like:
 		sb.WriteString(" like ")
 	case Exists, DoesNotExist:

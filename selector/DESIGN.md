@@ -24,11 +24,15 @@ Key 或 Values，叶子节点不能携带子 Requirements。
 空 Values 是合法结构并匹配零个对象。调用方需要显式恒真或恒假条件时使用 `All` 或
 `None`，不从 operand 数量推断另一种操作符。
 
+`MapSubsetOf` 接受一个字符串映射。字段内每个键和值都须在操作数中存在且完全相同。
+缺失或 null 字段视为空映射，其他非映射值不匹配。空操作数只匹配空映射。
+规范文本使用 `match subsetof (consumer,u-1,target,vm-1)`，括号内按键排序并依次写入键和值。
+
 值支持 nil、字符串、布尔值、整数、有限浮点数、`time.Time` 和共享的
 `meta.Time`。原生时间包装按瞬间比较，自定义标量通过其 JSON codec 映射为比较值；
 codec 返回 null 时按 nil 处理。文本协议中的非 nil operand 保持字符串；求值时数字、布尔值和时间
-可以与对应的文本表示比较。缺失键只满足 `DoesNotExist`、非空 `NotEquals` 和非空
-`NotIn`。
+可以与对应的文本表示比较。缺失键只满足 `DoesNotExist`、`NotEquals`、非空 `NotIn` 和
+`MapSubsetOf`。
 
 ## 文本与 adapter
 

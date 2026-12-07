@@ -8,6 +8,34 @@ import (
 	"xiaoshiai.cn/store/selector"
 )
 
+func TestMapSubsetOf(t *testing.T) {
+	allowed := map[string]string{"target": "vm-1", "owner.name": "$alice", "empty": ""}
+	requirement := selector.RequirementMapSubsetOf("match", allowed)
+	query, err := selector.ParseRequirements(requirement.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		value any
+		want  bool
+	}{
+		{name: "missing map", want: true},
+		{name: "only target", value: map[string]string{"target": "vm-1"}, want: true},
+		{name: "literal keys and values", value: map[string]any{"owner.name": "$alice", "empty": ""}, want: true},
+		{name: "missing required key", value: map[string]string{"workspace": ""}},
+		{name: "different value", value: map[string]string{"target": "vm-2"}},
+		{name: "non-string entry", value: map[string]any{"empty": nil}},
+		{name: "non-map field", value: "vm-1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := query.Match(func(string) (any, bool) { return test.value, test.value != nil }); got != test.want {
+				t.Fatalf("match = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRequirementsMatch(t *testing.T) {
 	timestamp := time.Date(2026, time.August, 31, 12, 0, 0, 0, time.UTC)
 	values := map[string]any{
@@ -74,6 +102,9 @@ func TestRequirementMatchLabelsMissingKey(t *testing.T) {
 	}
 	if !selector.RequirementMatchLabels(selector.RequirementNotIn("missing", "value"), nil) {
 		t.Fatal("missing label did not match NotIn")
+	}
+	if !selector.RequirementMatchLabels(selector.RequirementMapSubsetOf("missing", map[string]string{"owner": "alice"}), nil) {
+		t.Fatal("missing label did not match MapSubsetOf as an empty map")
 	}
 }
 
