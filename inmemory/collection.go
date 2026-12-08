@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/btree"
 	"xiaoshiai.cn/common/errors"
@@ -247,6 +248,56 @@ func matchesSearch(object store.Object, search string, fields []string) bool {
 		}
 	}
 	return false
+}
+
+// Collection is a concurrency-safe, indexed in-memory store for a single resource.
+// It reuses the package's B-Tree composite indexes and Store selector/sort/pagination
+// engine, and can be populated directly by a store/reflector handler via Replace and Apply.
+type Collection struct {
+	definition store.ResourceSchema
+	inner      atomic.Pointer[collection]
+}
+
+// NewCollection constructs an indexed in-memory Collection for one resource schema.
+func NewCollection(definition store.ResourceSchema) *Collection {
+	c := &Collection{definition: definition}
+	c.inner.Store(newCollection(definition))
+	return c
+}
+
+// Replace atomically swaps the collection contents with a freshly indexed snapshot.
+func (c *Collection) Replace(objects []store.Object) error {
+	next := newCollection(c.definition)
+	for _, obj := range objects {
+		if obj == nil {
+			continue
+		}
+		if err := next.apply(store.WatchEventCreate, obj); err != nil {
+			return err
+		}
+	}
+	c.inner.Store(next)
+	return nil
+}
+
+// Apply commits one live Watch mutation (Create, Update, or Delete) to the current snapshot.
+func (c *Collection) Apply(kind store.WatchEventType, object store.Object) error {
+	return c.inner.Load().apply(kind, object)
+}
+
+// Get reads one object by scopes and ID into target.
+func (c *Collection) Get(ctx context.Context, scopes []store.Scope, id string, into store.Object, opts ...store.GetOption) error {
+	return c.inner.Load().getObject(ctx, scopes, id, into, store.ApplyGetOptions(opts))
+}
+
+// List queries objects using the collection's B-Tree indexes, selectors, sort and pagination.
+func (c *Collection) List(ctx context.Context, scopes []store.Scope, list store.ObjectList, opts ...store.ListOption) error {
+	return c.inner.Load().listObjects(ctx, scopes, list, store.ApplyListOptions(opts))
+}
+
+// Count returns the number of objects matching the filter options.
+func (c *Collection) Count(ctx context.Context, scopes []store.Scope, opts ...store.CountOption) (int, error) {
+	return c.inner.Load().count(ctx, scopes, opts...)
 }
 
 func compareObjects(a, b store.Object, sorts []meta.SortField) int {

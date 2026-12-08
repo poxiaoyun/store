@@ -18,6 +18,9 @@ type CacheStoreOptions struct {
 	// Resources selects registered resources to cache across all scopes.
 	// Empty delegates only authoritative operations.
 	Resources []store.Object
+	// WatchOptions optionally appends extra WatchOption filters (e.g. field requirements)
+	// keyed by registered resource name when synchronizing a subset of a collection.
+	WatchOptions map[string][]store.WatchOption
 }
 
 // CacheStore serves explicitly cached Get/List requests from indexed local collections.
@@ -35,14 +38,15 @@ type cacheState struct {
 	resources map[string]*collection
 	// watermarks is the last stream position each resource has applied.
 	// It is empty while a resource is rebuilding.
-	watermarks map[string]string
-	schema     *store.Schema
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.RWMutex
-	started    bool
-	done       chan struct{}
-	changed    chan struct{}
+	watermarks   map[string]string
+	watchOptions map[string][]store.WatchOption
+	schema       *store.Schema
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.RWMutex
+	started      bool
+	done         chan struct{}
+	changed      chan struct{}
 }
 
 var _ store.ClosableStore = (*CacheStore)(nil)
@@ -56,13 +60,14 @@ func NewCacheStore(source store.Store, options CacheStoreOptions) (*CacheStore, 
 	schema := source.Schema()
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cacheState{
-		schema:     schema,
-		resources:  map[string]*collection{},
-		watermarks: map[string]string{},
-		ctx:        ctx,
-		cancel:     cancel,
-		done:       make(chan struct{}),
-		changed:    make(chan struct{}),
+		schema:       schema,
+		resources:    map[string]*collection{},
+		watermarks:   map[string]string{},
+		watchOptions: options.WatchOptions,
+		ctx:          ctx,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		changed:      make(chan struct{}),
 	}
 	for _, selected := range options.Resources {
 		name, err := schema.ResourceName(selected)
@@ -113,7 +118,8 @@ func (s *CacheStore) Run(ctx context.Context) error {
 }
 
 func (s *CacheStore) syncResource(ctx context.Context, name string) error {
-	observer, err := reflector.NewResourceReflector(s.Store, name, store.WithSubScopes())
+	watchOpts := append([]store.WatchOption{store.WithSubScopes()}, s.shared.watchOptions[name]...)
+	observer, err := reflector.NewResourceReflector(s.Store, name, watchOpts...)
 	if err != nil {
 		return err
 	}

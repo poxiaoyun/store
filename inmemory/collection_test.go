@@ -222,3 +222,51 @@ func TestConcurrentIndexedSnapshots(t *testing.T) {
 		return len(result.Items) == 16
 	})
 }
+
+func TestExportedCollectionReplaceApplyAndQuery(t *testing.T) {
+	type item struct {
+		store.ObjectMeta `json:",inline"`
+		Kind             string `json:"kind"`
+	}
+	schema := store.NewSchema()
+	if err := schema.Register(&item{}, store.ResourceSchema{
+		Object: &item{},
+		Indexes: []store.Index{
+			{Name: "by_kind", Fields: []string{"kind", "id"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	def, err := schema.Resource("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	col := inmemory.NewCollection(def)
+	if err := col.Replace([]store.Object{
+		&item{ObjectMeta: store.ObjectMeta{ID: "a", ResourceVersion: "1"}, Kind: "usage"},
+		&item{ObjectMeta: store.ObjectMeta{ID: "b", ResourceVersion: "2"}, Kind: "checkout"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := col.Apply(store.WatchEventCreate, &item{ObjectMeta: store.ObjectMeta{ID: "c", ResourceVersion: "3"}, Kind: "usage"}); err != nil {
+		t.Fatal(err)
+	}
+	var list store.List[item]
+	if err := col.List(t.Context(), nil, &list, store.WithFieldRequirements(selector.RequirementEqual("kind", "usage")), store.WithSort("id+")); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 2 || list.Items[0].ID != "a" || list.Items[1].ID != "c" {
+		t.Fatalf("unexpected list result: %+v", list.Items)
+	}
+	n, err := col.Count(t.Context(), nil, store.WithFieldRequirements(selector.RequirementEqual("kind", "usage")))
+	if err != nil || n != 2 {
+		t.Fatalf("expected count=2, got %d err=%v", n, err)
+	}
+	if err := col.Apply(store.WatchEventDelete, &item{ObjectMeta: store.ObjectMeta{ID: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got item
+	if err := col.Get(t.Context(), nil, "c", &got); err != nil || got.ID != "c" {
+		t.Fatalf("expected get c, got %+v err=%v", got, err)
+	}
+}
